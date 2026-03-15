@@ -2,6 +2,7 @@ const User = require("../models/userSchema");
 const bcrypt = require("bcrypt");
 const Role = require("../models/roleSchema");
 const { generateJWT, verifyJWT, generateRefreshJWT, verifyRefreshJWT } = require("../utils/generateToken");
+const { sendVerificationEmail, sendPasswordResetEmail } = require("../utils/sendEmail");
 
 async function register(req, res) {
 
@@ -27,8 +28,10 @@ async function register(req, res) {
         const newUser = await User.create({ name, email: email.toLowerCase(), password: hashedPassword, isVerified: false, provider: "local", roleId: defaultRole._id });
 
         const tokenPayload = { id: newUser._id, roleId: newUser.roleId };
-        const token = generateJWT(tokenPayload);
-        const refreshToken = generateRefreshJWT(tokenPayload);
+        const token = await generateJWT(tokenPayload);
+        const refreshToken = await generateRefreshJWT(tokenPayload);
+
+        await sendVerificationEmail(newUser.email, token);
 
         return res.status(201).json({ success: true, message: "User registered successfully", token, refreshToken });
     } catch (error) {
@@ -226,4 +229,60 @@ async function updateUser(req, res) {
     }
 }
 
-module.exports = { register, verifyUser, login, refreshToken, updateUser };
+async function resetPassword(req, res) {
+    try {
+        const { token } = req.params;
+        const { newPassword } = req.body;
+
+        if (!token) return res.status(400).json({ success: false, message: "Reset token missing" });
+        if (!newPassword || newPassword.length < 6) {
+            return res.status(400).json({ success: false, message: "New password must be at least 6 characters long" });
+        }
+
+        let decoded;
+        try {
+            decoded = verifyJWT(token);
+        } catch (err) {
+            return res.status(401).json({ success: false, message: "Invalid or expired reset token" });
+        }
+
+        if (!decoded?.id) return res.status(400).json({ success: false, message: "Invalid token payload" });
+
+        const user = await User.findById(decoded.id);
+        if (!user) return res.status(404).json({ success: false, message: "User not found" });
+
+        const hashedPassword = await bcrypt.hash(newPassword, 12);
+        user.password = hashedPassword;
+        await user.save();
+
+        return res.status(200).json({ success: true, message: "Password has been successfully reset. You can now login." });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: "Internal Server Error", error: error.message });
+    }
+}
+
+async function forgotPassword(req, res) {
+    try {
+        const { email } = req.body;
+        
+        if (!email) {
+            return res.status(400).json({ success: false, message: "Email is required" });
+        }
+
+        const user = await User.findOne({ email: email.toLowerCase() });
+        if (!user) {
+             return res.status(200).json({ success: true, message: "If an account with that email exists, we have sent a reset link to it." });
+        }
+
+        const tokenPayload = { id: user._id, roleId: user.roleId };
+        const resetToken = generateJWT(tokenPayload, '15m'); 
+
+        await sendPasswordResetEmail(user.email, resetToken);
+
+        return res.status(200).json({ success: true, message: "If an account with that email exists, we have sent a reset link to it." });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: "Internal Server Error", error: error.message });
+    }
+}
+
+module.exports = { register, verifyUser, login, refreshToken, updateUser, forgotPassword, resetPassword };
