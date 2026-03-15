@@ -2,6 +2,7 @@ const User = require("../models/userSchema");
 const bcrypt = require("bcrypt");
 const Role = require("../models/roleSchema");
 const { generateJWT, verifyJWT, generateRefreshJWT, verifyRefreshJWT } = require("../utils/generateToken");
+const {OAuth2Client} = require("google-auth-library");
 
 async function register(req, res) {
 
@@ -33,6 +34,91 @@ async function register(req, res) {
         return res.status(201).json({ success: true, message: "User registered successfully", token, refreshToken });
     } catch (error) {
         return res.status(500).json({ success: false, message: "Internal Server Error", error: error.message });
+    }
+}
+
+async function googleLogin(req, res) {
+    const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+    try {
+        const { credential } = req.body;
+
+        if (!credential) {
+            return res.status(400).json({
+                success: false,
+                message: "Missing Google credential",
+            });
+        }
+
+        const ticket = await client.verifyIdToken({
+            idToken: credential,
+            audience: process.env.GOOGLE_CLIENT_ID,
+        });
+
+        const payload = ticket.getPayload();
+        const { name, email, email_verified } = payload;
+
+        if (!email_verified) {
+            return res.status(400).json({
+                success: false,
+                message: "Google email not verified",
+            });
+        }
+
+        const normalizedEmail = email.toLowerCase();
+
+        const defaultRole = await Role.findOne({ name: "user" });
+        if (!defaultRole) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid role configuration",
+            });
+        }
+
+        let user = await User.findOne({ email: normalizedEmail }).populate('roleId');
+
+        if (user && user.provider && user.provider !== "google") {
+            return res.status(400).json({
+                success: false,
+                message: "Email already registered with password login",
+            });
+        }
+
+        if (!user) {
+            user = await User.create({
+                name,
+                email: normalizedEmail,
+                provider: "google",
+                roleId: defaultRole._id,
+                isVerified: true,
+            });
+
+            user.roleId = defaultRole;
+        }
+
+        const token = generateJWT({
+            id: user._id,
+            email: user.email,
+            role: user.roleId?.name,
+        });
+
+        const refreshToken = generateRefreshJWT({
+            id: user._id,
+            email: user.email,
+            role: user.roleId?.name,
+        });
+
+        return res.status(200).json({
+            success: true,
+            message: "Google login successful",
+            token,
+            refreshToken
+        });
+    } catch (error) {
+        console.error("Google Login Error:", error);
+        return res.status(500).json({
+            success: false,
+            message: "Internal Server Error",
+        });
     }
 }
 
@@ -226,4 +312,4 @@ async function updateUser(req, res) {
     }
 }
 
-module.exports = { register, verifyUser, login, refreshToken, updateUser };
+module.exports = { register, verifyUser, login, refreshToken, updateUser, googleLogin };
